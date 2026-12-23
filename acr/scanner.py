@@ -99,7 +99,7 @@ def _source_for(fd: FileDiff, repo: RepoContext | None) -> tuple[str, dict[int, 
     can be parsed from the diff's hunks."""
     if repo:
         text = repo.file_text(fd.path)
-        lines = text.splitlines()
+        lines = text.split("\n")
         if text and all(n <= len(lines) and lines[n - 1].rstrip() == t.rstrip() for n, t in fd.added_lines.items()):
             return text, None
         if text:  # e.g. --pr with a clone that is still on main: scanning it would report the wrong lines
