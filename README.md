@@ -2,6 +2,8 @@
 
 A multi-agent reviewer for pull requests that checks **security**, **error handling** and **test coverage**. It runs entirely on a local model (Ollama, `qwen2.5-coder:7b`) and is evaluated by **backtesting against real, historical CVEs** from GitHub Security Advisories, with a frozen test set, a patched-code control, confidence intervals and human labels.
 
+**[Try the demo page](https://abdulmuhaiminkhan.github.io/Agentic-Code-Reviewer/)**: review four small pull requests yourself, then compare with what the model found. `python examples/build_site.py` rebuilds its data from GitHub.
+
 **Cost: $0.** No hosted LLM API, no paid service, no cloud resources. The only network calls go to GitHub's REST API (reading diffs and advisories, and optionally posting a PR comment).
 
 > **Honest summary (2026-10-18).** The reviewer runs end to end on a laptop RTX 4070 (8 GB). On a demo repo with planted bugs it catches **7 of 7** and approves the clean pull request. On **real** vulnerabilities, a local 7B model catches **4 of 39** application-level CVEs (pyload, Flask-AppBuilder; 3 of them published after the model's release) and **1-4 of 40** Django framework CVEs depending on configuration, and it flags already-patched code about as often as it catches. Adding a static scanner (Bandit + precise rules) in front of the AI finds more real bugs, but also more false alarms. Shown the fix being removed (a leaky upper bound) it catches 11/40 Django CVEs, so the model's unaided judgement is the bottleneck, not the pipeline. Every number below was measured; nothing is estimated.
