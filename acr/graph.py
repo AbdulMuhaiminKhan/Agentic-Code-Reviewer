@@ -11,7 +11,7 @@ from langgraph.types import Send
 from .agents import run_specialist, synthesize, test_context, verify
 from .aggregate import aggregate
 from .config import model_label
-from .diff_parser import FileDiff, parse_diff
+from .diff_parser import REVIEWABLE_SUFFIXES, FileDiff, parse_diff, split_file
 from .render import to_markdown
 from .scanner import Lead, leads_for
 from .schemas import Finding
@@ -77,29 +77,50 @@ def _diff_tests(files: list[FileDiff]) -> str:
     return "\n\n".join(f"# {fd.path}\n{fd.rendered}" for fd in files if fd.is_test)[:6000]
 
 
+def specialist_kinds(mode: str) -> tuple[str, ...]:
+    return () if mode == "scanner" else ("all",) if mode == "single" else SPECIALISTS
+
+
+def review_parts(files: list[FileDiff]) -> list[FileDiff]:
+    """What the specialists see: every reviewable non-test file, long ones split into parts."""
+    return [part for fd in files if fd.reviewable and not fd.is_test for part in split_file(fd)]
+
+
+def not_reviewed(files: list[FileDiff]) -> list[str]:
+    """Changed files no agent looked at, with the reason, so an approval never hides them."""
+    out = []
+    for fd in files:
+        if fd.is_test or fd.reviewable:
+            continue
+        if fd.path.endswith(REVIEWABLE_SUFFIXES):
+            if fd.removed_count:
+                out.append(f"`{fd.path}` (only removes code)")
+        else:
+            out.append(f"`{fd.path}` (not Python)")
+    return out
+
+
 def fan_out(state: ReviewState):
     files = state["files"]
     diff_tests = _diff_tests(files)
     mode = os.getenv("ACR_MODE", "multi")
     if mode == "scanner":
         return "aggregate"
-    kinds = ("all",) if mode == "single" else SPECIALISTS
     leads = state.get("leads", {})
     sends = [
         Send(
             "specialist",
             SpecialistTask(
                 kind=k,
-                file=fd,
+                file=part,
                 diff_tests=diff_tests,
                 repo_root=state.get("repo_root"),
                 repo_ref=state.get("repo_ref", "HEAD"),
-                leads=leads.get(fd.path, []),
+                leads=[lead for lead in leads.get(part.path, []) if lead.line in part.added_lines],
             ),
         )
-        for fd in files
-        if fd.reviewable and not fd.is_test
-        for k in kinds
+        for part in review_parts(files)
+        for k in specialist_kinds(mode)
     ]
     return sends or "aggregate"
 
@@ -127,6 +148,7 @@ def verify_node(state: ReviewState) -> dict:
     kept, rejected = [], []
     for f in state["findings"]:
         fd = by_path[f.file]
+        fd = next((p for p in split_file(fd) if f.line in p.added_lines), fd)  # the part the specialist saw
         context = test_context(fd, repo, diff_tests) if f.category == "test_coverage" else ""
         (kept if verify(f, fd, context) else rejected).append(f)
     stats = {**state["stats"], "dropped_by_verifier": len(state["findings"]) - len(kept)}
@@ -141,6 +163,14 @@ def synthesize_node(state: ReviewState) -> dict:
         syn.summary = f"⚠️ Review incomplete: {failed} agent call(s) failed (run with -v for details). " + syn.summary
         if syn.verdict == "approve":
             syn.verdict = "comment"
+    skipped = not_reviewed(state["files"])
+    if skipped:
+        syn.summary += f" Not reviewed: {', '.join(skipped[:10])}" + (
+            f" and {len(skipped) - 10} more." if len(skipped) > 10 else "."
+        )
+    # "No issues found" is only an approval if the changed code was looked at. Deleting a permission check is a real risk.
+    if syn.verdict == "approve" and (not n_files or any("only removes code" in s for s in skipped)):
+        syn.verdict = "comment"
     md = to_markdown(
         state["findings"], syn.summary, syn.verdict, state["stats"], model_label(), time.perf_counter() - state["started"]
     )

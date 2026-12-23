@@ -1,11 +1,13 @@
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from acr import agents, graph
 from acr.aggregate import dedupe, ground
-from acr.diff_parser import parse_diff
+from acr.diff_parser import MAX_PART_CHARS, parse_diff, split_file
+from acr.scanner import leads_for
 from acr.schemas import Finding, RawFinding, SpecialistOutput, VerifyVerdict
 from eval.judge import JudgeVerdict
 from eval.snapshot import enclosing_spans, synthetic_added_diff
@@ -430,7 +432,6 @@ SCAN_DIFF = """diff --git a/shop/app.py b/shop/app.py
 
 
 def test_scanner_leads_cover_bandit_and_our_rules_on_added_lines():
-    from acr.scanner import leads_for
 
     [fd] = parse_diff(SCAN_DIFF)
     leads = {(lead.line, lead.cwe) for lead in leads_for(fd, repo=None)}
@@ -533,3 +534,168 @@ def test_dedupe_prefers_the_security_agents_version():
     sec = _f(title="SQL injection via f-string", explanation="user input in SQL", cwe="CWE-89")
     [merged] = dedupe([err, sec])
     assert merged.category == "security" and merged.cwe == "CWE-89"
+
+
+# --- Safety bugs: ways a review could look clean without having checked the code -----------------------
+
+
+def _new_file_diff(path: str, lines: list[str]) -> str:
+    body = "".join(f"+{line}\n" for line in lines)
+    return f"diff --git a/{path} b/{path}\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{len(lines)} @@\n{body}"
+
+
+def _git(repo, *args: str) -> None:
+    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+
+
+def _long_module(functions: int = 150) -> list[str]:
+    lines = ["class Service:"]
+    for i in range(functions):
+        lines += ["    @property", f"    def method_{i}(self):", f"        value = {i}", "        return value", ""]
+    return lines
+
+
+def test_long_files_are_split_not_cut_off():
+    lines = _long_module()
+    [fd] = parse_diff(_new_file_diff("app/service.py", lines))
+    parts = split_file(fd)
+    assert len(parts) > 1 and all(p.path == fd.path for p in parts)
+    seen = [n for p in parts for n in p.added_lines]
+    assert seen == list(range(1, len(lines) + 1))  # every line exactly once, with its real number
+    for part in parts[1:]:
+        assert "inside: class Service:" in part.rendered.splitlines()[0]
+        assert "@property" in part.rendered.splitlines()[1]  # cut before the decorator, never inside a function
+    for part in parts:
+        shown = {int(row[:5]) for row in part.rendered.splitlines() if row[:5].strip().isdigit()}
+        assert shown == set(part.added_lines)
+
+
+def test_split_respects_the_character_budget_and_handles_one_huge_line():
+    lines = [f"x_{i} = '{'a' * 300}'" for i in range(200)] + ["blob = '" + "b" * 100_000 + "'"]
+    [fd] = parse_diff(_new_file_diff("data.py", lines))
+    parts = split_file(fd)
+    assert sum(len(p.added_lines) for p in parts) == 201
+    assert all(len(p.rendered) <= MAX_PART_CHARS + 200 for p in parts)
+    assert fd.added_lines[201].endswith("b'")  # grounding still compares with the full line
+
+
+def test_short_files_stay_one_part():
+    [fd] = parse_diff(DIFF)
+    assert split_file(fd)[0].rendered == fd.rendered
+
+
+def test_graph_reviews_every_part_and_verifies_against_the_right_one(monkeypatch):
+    lines = _long_module() + ["def last(x):", "    return eval(x)"]
+    parts_seen, verified = [], []
+    monkeypatch.setattr(graph, "run_specialist", lambda kind, fd, *a, **k: parts_seen.append(fd) or [
+        _f(line=len(lines), evidence="return eval(x)", file=fd.path)] if len(lines) in fd.added_lines else [])  # fmt: skip
+    monkeypatch.setattr(graph, "verify", lambda f, fd, context="": verified.append(fd) or True)
+    monkeypatch.setattr(graph, "synthesize", lambda findings, n: agents.Synthesis(summary="s", verdict="comment"))
+    monkeypatch.setenv("ACR_SCANNER", "0")
+    out = graph.review(_new_file_diff("app/service.py", lines))
+    assert [f.line for f in out["findings"]] == [len(lines)]
+    assert all("return eval(x)" in fd.rendered for fd in verified) and verified
+
+
+@pytest.mark.parametrize("failed_calls, expected", [([], 3), (["security on a.py: Timeout"], 3)])
+def test_fail_on_blocks_even_when_another_agent_call_failed(monkeypatch, tmp_path, failed_calls, expected):
+    from acr import cli
+
+    diff = tmp_path / "c.diff"
+    diff.write_text(DIFF, encoding="utf-8")
+    result = {"markdown": "m", "stats": {"failed_calls": len(failed_calls)}, "findings": [_f(severity="critical")]}
+    monkeypatch.setattr(cli, "check_model", lambda: None)
+    monkeypatch.setattr(cli, "review", lambda *a, **k: result)
+    monkeypatch.setattr("sys.argv", ["acr", "--diff-file", str(diff), "--fail-on", "high"])
+    assert cli.main() == expected
+    result["findings"] = []
+    assert cli.main() == (1 if failed_calls else 0)
+
+
+def test_an_empty_model_answer_counts_as_a_failed_call(monkeypatch):
+    class NoAnswer:
+        def invoke(self, _):
+            return None
+
+    monkeypatch.setattr(agents, "structured_llm", lambda schema, role="ACR": NoAnswer())
+    out = graph.review(DIFF)
+    assert out["stats"]["failed_calls"] == 3 and out["verdict"] == "comment" and "incomplete" in out["summary"]
+
+
+def test_changes_nobody_reviewed_are_named_and_not_approved():
+    removed = "diff --git a/auth.py b/auth.py\n--- a/auth.py\n+++ b/auth.py\n@@ -1,3 +1,2 @@\n def f(user):\n-    check(user)\n     run()\n"
+    out = graph.review(removed)
+    assert out["verdict"] == "comment" and "`auth.py` (only removes code)" in out["summary"]
+    out = graph.review(_new_file_diff("app.js", ["eval(x)"]))
+    assert out["verdict"] == "comment" and "`app.js` (not Python)" in out["summary"]
+
+
+@pytest.mark.parametrize("quote", ["os.system(user_cmd)", "eval(payload)", "if token == secret:"])
+def test_invented_quotes_are_not_grounded_on_brackets_or_keywords(quote):
+    [fd] = parse_diff(_new_file_diff("a.py", ["rows = fetch(", "    limit,", ")", "if", "else:", "x"]))
+    assert ground(_f(evidence=quote, line=3, file="a.py"), fd) is None
+
+
+def test_a_multi_line_statement_quoted_as_one_line_is_grounded():
+    [fd] = parse_diff(_new_file_diff("a.py", ["import os", "path = os.path.join(", "    base, user_name,", ")"]))
+    good = ground(_f(evidence="path = os.path.join(base, user_name)", line=4, file="a.py"), fd)
+    assert good is not None and good.line == 2
+    assert ground(_f(evidence="path = os.path.join(root, other)", line=2, file="a.py"), fd) is None
+
+
+def test_diffs_parse_whatever_the_users_git_config_says(tmp_path):
+    from acr.cli import staged_diff
+
+    _git(tmp_path, "init", "-q")
+    for key, value in (("diff.noprefix", "true"), ("color.ui", "always"), ("diff.external", "false")):
+        _git(tmp_path, "config", key, value)
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "a.py").write_text("x = 1\n", encoding="utf-8")
+    _git(tmp_path, "add", "-A")
+    [fd] = parse_diff(staged_diff(str(tmp_path)))
+    assert fd.path == "pkg/a.py" and fd.added_lines == {1: "x = 1"}
+
+
+def test_hook_goes_where_git_looks_for_it(tmp_path):
+    from acr import hook
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    _git(repo, "config", "core.hooksPath", ".husky")
+    assert hook.install(repo) == (repo / ".husky" / "pre-commit").resolve()
+    _git(repo, "config", "core.hooksPath", str(tmp_path / "shared"))
+    with pytest.raises(SystemExit, match="share"):
+        hook.install(repo)
+
+
+def test_markdown_survives_pipes_and_backticks_in_model_text():
+    from acr.render import to_markdown
+
+    f = _f(title="Unsafe a | b\nin <x>", evidence="s = '''```'''")
+    md = to_markdown([f], "s", "comment", {}, "m", 1.0)
+    row = next(line for line in md.splitlines() if line.startswith("| 🟠"))
+    assert "a \\| b in <x>" in row
+    assert "<b>Unsafe a | b in &lt;x&gt;</b>" in md and "````python" in md
+
+
+def test_scanner_reads_hunks_from_the_middle_of_a_function():
+    diff = (
+        "diff --git a/v.py b/v.py\n--- a/v.py\n+++ b/v.py\n@@ -40,4 +40,6 @@ def f(cmd):\n"
+        "             prepare()\n+            subprocess.run(cmd, shell=True)\n         except OSError:\n"
+        "             pass\n+        return redirect(request.args['next'])\n     done()\n"
+    )
+    [fd] = parse_diff(diff)
+    assert {(lead.line, lead.cwe) for lead in leads_for(fd, None)} >= {(41, "CWE-78"), (44, "CWE-601")}
+
+
+def test_scanner_ignores_text_joins_and_dict_lookups():
+    src = [
+        "def f(parts, url_key, options, *names, session):",
+        "    a = ', '.join(parts)",
+        "    b = options.get(url_key)",
+        "    c = session.get(url_key)",
+        "    d = os.path.join('/srv', names[0])",
+    ]
+    [fd] = parse_diff(_new_file_diff("m.py", src))
+    assert [(lead.line, lead.rule) for lead in leads_for(fd, None)] == [(4, "acr ssrf"), (5, "acr path")]

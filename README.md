@@ -8,6 +8,8 @@ A multi-agent reviewer for pull requests that checks **security**, **error handl
 
 ![Results chart](docs/results.svg)
 
+> **Pipeline fixes (2026-12-23).** Found by reading the code, then measured without a model: 11 of the 79 CVEs could never be caught in a whole-file review because the file was cut at 400 lines, 43% of made-up code quotes passed the "is this really in the diff?" check, and a serious finding could get past the pre-commit hook if another agent call had crashed. All three are fixed ([numbers](#pipeline-checks-no-model)). The CVE catch rates in this README were measured **before** these fixes and haven't been re-run.
+
 ## How it works
 
 ```mermaid
@@ -32,13 +34,13 @@ flowchart LR
 ### How the data flows, step by step
 
 1. **Get the diff.** `acr/cli.py` reads a unified diff from a file, runs `git diff base...branch` on a local repo, or asks the GitHub API for a commit or PR diff (`acr/github_client.py`). Before anything slow, it checks that Ollama is running and the model is pulled.
-2. **Parse it** (`acr/diff_parser.py`). Each changed `.py` file becomes a `FileDiff`. Every line is printed with its real line number in the new file (`   15 +     query = f"..."`), because small models are bad at counting lines. Test files are marked so they're used as context, not reviewed.
+2. **Parse it** (`acr/diff_parser.py`). Each changed `.py` file becomes a `FileDiff`. Every line is printed with its real line number in the new file (`   15 +     query = f"..."`), because small models are bad at counting lines. Files longer than one model call are split at function boundaries, never cut off. Test files are marked so they're used as context, not reviewed.
 3. **Scan** (`acr/scanner.py`, no model). Bandit plus a few precise AST rules (open redirect, path traversal, SSRF) run on the added lines. Their hits become *leads* for the security agent to confirm or dismiss, because rule-based scanners are good at patterns and bad at judgement, and LLMs are the opposite.
-4. **Fan out** (`acr/graph.py`). LangGraph's `Send` creates one task per (file × specialist). With 3 files and 3 specialists that's 9 independent LLM calls, each seeing one file with one job.
+4. **Fan out** (`acr/graph.py`). LangGraph's `Send` creates one task per (file part × specialist). With 3 files and 3 specialists that's 9 independent LLM calls, each seeing one file with one job.
 5. **Specialists** (`acr/agents.py`). Each answers in JSON matching a Pydantic schema: a short `analysis` first, then findings (line, severity, verbatim evidence, explanation, fix, confidence), plus optional `need_context` requests (`read_file`, `grep`) that the graph runs with read-only `git show` / `git grep` at the PR's commit (`acr/tools.py`), for up to 2 rounds. Deterministic context is added without asking the model: the security agent gets the **callers of each changed function, two levels up** (for example `get_supported_language_variant ← get_language_from_path ← LocaleMiddleware.process_request(request.path_info)`), and the test-coverage agent gets the related tests.
-6. **Aggregate** (`acr/aggregate.py`, plain Python). *Grounding* drops any finding whose quoted evidence isn't a real added line, and snaps line numbers to the matching line. Low-confidence findings are dropped. Duplicates (same file, nearby lines, same topic) are merged.
+6. **Aggregate** (`acr/aggregate.py`, plain Python). *Grounding* drops any finding whose quoted evidence isn't a real added line (a bare `)` or `else:` doesn't count as a match), and snaps line numbers to the matching line. Low-confidence findings are dropped. Duplicates (same file, nearby lines, same topic) are merged.
 7. **Verify.** A second, skeptical prompt re-checks each finding. Coverage claims are checked against the same tests the specialist saw.
-8. **Synthesize and render.** One last call writes a short summary and a verdict; `acr/render.py` turns everything into Markdown. If any agent call failed, the review says "⚠️ incomplete" and never approves. With `--post`, the PR comment is created or edited in place.
+8. **Synthesize and render.** One last call writes a short summary and a verdict; `acr/render.py` turns everything into Markdown. If any agent call failed, the review says "⚠️ incomplete" and never approves. Changed files no agent looked at (not Python, or only deleted code) are named in the summary, and a change that only deletes Python code is never approved. With `--post`, the PR comment is created or edited in place.
 
 ### Key decisions (and what the measurements said about them)
 
@@ -123,7 +125,7 @@ python -m acr.cli --repo django/django --commit <sha>
 python -m acr.cli --repo you/yourrepo --pr 3 --local-repo . --post
 ```
 
-`-v` logs each agent's raw finding count and every finding dropped by grounding, confidence or the verifier, with the reason. The CLI exits with code 2 if Ollama or the model is missing, 1 if some agent calls failed (the review is then marked incomplete), and 3 if `--fail-on` was given and a finding reached that severity. The pre-commit hook never blocks a commit just because the reviewer couldn't run, and `git commit --no-verify` skips it.
+`-v` logs each agent's raw finding count and every finding dropped by grounding, confidence or the verifier, with the reason. The CLI exits with code 2 if Ollama or the model is missing, 3 if `--fail-on` was given and a finding reached that severity (even if another agent call failed), and 1 if some agent calls failed (the review is then marked incomplete). The pre-commit hook never blocks a commit just because the reviewer couldn't run, and `git commit --no-verify` skips it.
 
 Configuration lives in `.env` (see `.env.example`):
 
@@ -153,7 +155,7 @@ pyright                    # type check (same engine as VS Code's Pylance)
 pytest -q
 ```
 
-`tests/test_core.py` (33 tests) covers the Streamlit app (run headless with `streamlit.testing`), plus the diff parser, grounding, dedupe and snapshot diffs; a full LangGraph run end to end; the incomplete-review path when agent calls fail; the Ollama preflight; local-branch diffs; PR-comment pagination; caller tracing; the human-label scorer; the static scanner and its leads; staged reviews and the pre-commit hook; whole-file reviews; and a regression test for every bug found in real runs (the `{}` schema shortcut, reasoning-before-verdict order, coverage claims verified against the tests, `--post` validated before the slow review). The model and GitHub are stubbed (clearly, in the test code), so the suite runs in a few seconds with no Ollama and no network. That proves the plumbing, not the model's quality: quality is what the backtests measure.
+`tests/test_core.py` (50 tests) covers the Streamlit app (run headless with `streamlit.testing`), plus the diff parser, grounding, dedupe and snapshot diffs; a full LangGraph run end to end; the incomplete-review path when agent calls fail; the Ollama preflight; local-branch diffs; PR-comment pagination; caller tracing; the human-label scorer; the static scanner and its leads; staged reviews and the pre-commit hook; whole-file reviews; and a regression test for every bug found in real runs (the `{}` schema shortcut, reasoning-before-verdict order, coverage claims verified against the tests, `--post` validated before the slow review). The model and GitHub are stubbed (clearly, in the test code), so the suite runs in a few seconds with no Ollama and no network. That proves the plumbing, not the model's quality: quality is what the backtests measure.
 
 ## Backtesting results
 
@@ -202,6 +204,22 @@ Reports: `results/*.md`. Per-case JSON (every finding, every judge verdict, late
 - **Scanner + AI is a trade, not a free win.** The scanner on its own never tells vulnerable from patched code (0 clean catches on both benchmarks). As leads for the AI it surfaced new real catches: an SSRF (CVE-2026-35187), XML entity parsing (CVE-2013-1665) and SQL built from a lookup name (CVE-2022-34265). But the verifier threw most of them away, and the extra leads added false alarms. On apps the hybrid catches 4/39 with 3 clean catches vs 4/39 with 4 clean for the AI alone: within noise.
 - **Tuning on dev didn't transfer.** Two-level caller tracing raised dev recall from 1/20 to 2/20, and on the test set it moved recall from 2/40 to 1/40 (verifier on). That's all within noise, and I didn't re-tune on the test set.
 - **The verifier removes signal and noise about equally;** the single prompt is 2x faster and quieter and catches nothing more.
+
+### Pipeline checks (no model)
+
+`python -m eval.pipeline_check` tests the plain-Python parts on the same 79 CVEs, so it's exact and takes about a minute. Before and after the December 2026 fixes:
+
+| Check | Before | After |
+|---|---|---|
+| Vulnerable files reviewed whole: none of the vulnerable lines ever shown to an agent | 11/79 | **0/79** |
+| Same, at least one vulnerable spot not shown | 30/79 | **0/79** |
+| Made-up code quotes accepted as real (6 typical ones tried against every snippet) | 584/1344 = 43% | **0/1344** |
+| Real model quotes from the labelled runs still accepted | 655/667 | 641/667 |
+| Labelled real catches still accepted | 19/19 | 19/19 |
+
+What this does **not** show: that the model catches more. Showing it the vulnerable line is necessary, not sufficient. The main benchmark was hardly affected by the 400-line cut, because it shows only the enclosing functions.
+
+Without a local clone (`--pr` / `--commit` alone), the static scanner used to give up on most diffs, because a hunk from the middle of a function isn't valid Python. On 350 recent commits of pyload, Flask-AppBuilder and Django it found 4 of the 22 leads it finds with the full repo; now 11 of 19. (The total fell because `", ".join(...)` no longer counts as building a file path.)
 
 ### Limitations
 

@@ -9,6 +9,7 @@ confirm or dismiss. Nothing here calls a model, and a scanner failure never brea
 import ast
 import json
 import logging
+import re
 import subprocess
 import sys
 import tempfile
@@ -16,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
-from .diff_parser import FileDiff
+from .diff_parser import NUMBERED_ROW, FileDiff
 from .schemas import Severity
 from .tools import RepoContext
 
@@ -27,6 +28,8 @@ IGNORED_BANDIT = {"B101", "B403", "B404", "B405", "B406", "B408", "B410", "B311"
 REQUEST_ATTRS = {"args", "form", "values", "GET", "POST", "json", "data", "cookies", "headers", "referrer", "files"}
 SAFE_PATH_CALLS = {"secure_filename", "basename", "normpath", "realpath", "abspath", "is_relative_to", "commonpath"}
 FETCH_CALLS = {"get", "post", "put", "request", "urlopen", "get_url", "urlretrieve"}
+DICT_LIKE_FETCH = {"get", "post", "put", "request"}  # only a fetch on an HTTP client: options.get(url_key) is a dict lookup
+HTTP_CLIENT = re.compile(r"requests|httpx|aiohttp|urllib|http|session|client", re.I)
 
 
 @dataclass
@@ -41,17 +44,67 @@ class Lead:
         return f"- line {self.line}: [{self.rule}, {self.cwe}] {self.message}"
 
 
-def _source_for(fd: FileDiff, repo: RepoContext | None) -> str:
-    """The whole new file when we have the repo (so it parses); otherwise the added lines at their real
-    line numbers, with blank lines in between (enough for snapshot-style diffs of whole functions)."""
+def _parses(lines: list[str]) -> int | None:
+    """None if the lines are valid Python, otherwise the 1-based line where parsing failed."""
+    try:
+        ast.parse("\n".join(lines) + "\n")
+        return None
+    except (SyntaxError, ValueError) as e:
+        return getattr(e, "lineno", None) or 1
+
+
+def _repair(block: list[str]) -> tuple[list[str], int]:
+    """Make a diff hunk parse. Hunks usually start in the middle of a function, so open the missing outer blocks
+    with `if 1:` (or `try:` when the hunk goes on with except/finally); if it still fails, keep the part before the
+    error. Returns the lines and how many opening lines were added in front."""
+    code = [ln for ln in block if ln.strip() and not ln.lstrip().startswith("#")]
+    if not code:
+        return [], 0
+    first = len(code[0]) - len(code[0].lstrip())
+    levels = sorted({n for ln in code if (n := len(ln) - len(ln.lstrip())) < first} | ({0} if first else set()))
+    handler = re.compile(r"(except\b|finally\s*:)")
+    opened = []
+    for n in levels:
+        at_level = next((ln.strip() for ln in code if len(ln) - len(ln.lstrip()) == n), "")
+        opened.append(" " * n + ("try:" if handler.match(at_level) else "if 1:"))
+    lines = opened + block
+    while (bad := _parses(lines)) is not None:
+        lines = lines[: min(bad, len(lines)) - 1]
+        if len(lines) <= len(opened):
+            return [], 0
+    return lines, len(opened)
+
+
+def _from_hunks(fd: FileDiff) -> tuple[str, dict[int, int]]:
+    """Parseable source built from the diff alone, plus a map from its line numbers to the real ones."""
+    source: list[str] = []
+    real: dict[int, int] = {}
+    hunks: list[list[tuple[int, str]]] = []
+    for row in fd.rendered.split("\n"):
+        if row.startswith("@@"):
+            hunks.append([])
+        elif (m := NUMBERED_ROW.match(row)) and hunks:
+            hunks[-1].append((int(m.group(1)), m.group(3)))
+    for hunk in hunks:
+        lines, extra = _repair([text for _, text in hunk])
+        for i, line in enumerate(lines):
+            source.append(line)
+            if i >= extra:
+                real[len(source)] = hunk[i - extra][0]
+    return "\n".join(source) + "\n", real
+
+
+def _source_for(fd: FileDiff, repo: RepoContext | None) -> tuple[str, dict[int, int] | None]:
+    """(source, line map). The whole new file when we have the repo (so it parses, map None); otherwise whatever
+    can be parsed from the diff's hunks."""
     if repo:
         text = repo.file_text(fd.path)
-        if text:
-            return text
-    if not fd.added_lines:
-        return ""
-    last = max(fd.added_lines)
-    return "\n".join(fd.added_lines.get(n, "") for n in range(1, last + 1)) + "\n"
+        lines = text.splitlines()
+        if text and all(n <= len(lines) and lines[n - 1].rstrip() == t.rstrip() for n, t in fd.added_lines.items()):
+            return text, None
+        if text:  # e.g. --pr with a clone that is still on main: scanning it would report the wrong lines
+            log.warning("%s at %s is not the version in this diff, scanning the diff only", fd.path, repo.ref)
+    return _from_hunks(fd)
 
 
 def run_bandit(source: str) -> list[Lead]:
@@ -92,6 +145,25 @@ def _call_name(call: ast.Call) -> str:
     return f.attr if isinstance(f, ast.Attribute) else f.id if isinstance(f, ast.Name) else ""
 
 
+def _receiver(call: ast.Call) -> str:
+    return ast.unparse(call.func.value) if isinstance(call.func, ast.Attribute) else ""
+
+
+def _str_join(call: ast.Call) -> bool:
+    """ ", ".join(parts) and sep.join(parts) build text, not a path; os.path.join and posixpath.join do build one."""
+    return _call_name(call) == "join" and not re.search(r"path", _receiver(call), re.I) and isinstance(call.func, ast.Attribute)
+
+
+def _outside_functions(tree: ast.Module) -> list[ast.AST]:
+    out, todo = [], list(ast.iter_child_nodes(tree))
+    while todo:
+        node = todo.pop()
+        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            out.append(node)
+            todo += ast.iter_child_nodes(node)
+    return out
+
+
 def ast_rules(source: str) -> list[Lead]:
     """Patterns Bandit doesn't cover, kept deliberately narrow: they are leads for the model, not verdicts."""
     try:
@@ -99,20 +171,27 @@ def ast_rules(source: str) -> list[Lead]:
     except SyntaxError:
         return []
     leads: list[Lead] = []
+    scopes: list[tuple[set[str], list[ast.AST]]] = [(set(), _outside_functions(tree))]
     for fn in [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)]:
-        params = {a.arg for a in fn.args.args + fn.args.kwonlyargs} - {"self", "cls"}
-        sanitized = any(isinstance(c, ast.Call) and _call_name(c) in SAFE_PATH_CALLS for c in ast.walk(fn))
-        for call in [c for c in ast.walk(fn) if isinstance(c, ast.Call)]:
+        a = fn.args
+        every = a.posonlyargs + a.args + a.kwonlyargs + [x for x in (a.vararg, a.kwarg) if x]
+        scopes.append(({x.arg for x in every} - {"self", "cls"}, list(ast.walk(fn))))
+    for params, nodes in scopes:
+        sanitized = any(isinstance(c, ast.Call) and _call_name(c) in SAFE_PATH_CALLS for c in nodes)
+        for call in [c for c in nodes if isinstance(c, ast.Call)]:
             name, args = _call_name(call), call.args + [k.value for k in call.keywords]
             tainted = [a for a in args if _from_request(a) or (_names(a) & params)]
             if name in ("redirect", "HttpResponseRedirect") and any(_from_request(a) for a in args):
                 leads.append(Lead(call.lineno, "acr open-redirect", "CWE-601",
                                   "Redirect target comes from the request without an allow-list check", "medium"))  # fmt: skip
-            elif name in ("open", "join", "send_file", "send_from_directory") and tainted and not sanitized:
+            elif (
+                name in ("open", "join", "send_file", "send_from_directory") and tainted and not _str_join(call) and not sanitized
+            ):
                 leads.append(Lead(call.lineno, "acr path", "CWE-22",
                                   f"{name}() builds a file path from caller/request input without normalising it", "low"))  # fmt: skip
             elif (
                 name in FETCH_CALLS
+                and (name not in DICT_LIKE_FETCH or HTTP_CLIENT.search(_receiver(call)))
                 and args
                 and (_from_request(args[0]) or _names(args[0]) & params)
                 and "url" in ast.unparse(args[0]).lower()
@@ -124,11 +203,15 @@ def ast_rules(source: str) -> list[Lead]:
 
 def leads_for(fd: FileDiff, repo: RepoContext | None) -> list[Lead]:
     """Scanner leads on the lines this change adds, de-duplicated by (line, CWE)."""
-    source = _source_for(fd, repo)
+    source, real = _source_for(fd, repo)
     if not source.strip():
         return []
     seen, out = set(), []
-    for lead in sorted(run_bandit(source) + ast_rules(source), key=lambda x: x.line):
+    leads = run_bandit(source) + ast_rules(source)
+    if real is not None:
+        for lead in leads:
+            lead.line = real.get(lead.line, 0)
+    for lead in sorted(leads, key=lambda x: x.line):
         if lead.line in fd.added_lines and (lead.line, lead.cwe) not in seen:
             seen.add((lead.line, lead.cwe))
             out.append(lead)

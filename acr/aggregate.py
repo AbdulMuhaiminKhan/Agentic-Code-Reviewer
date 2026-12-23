@@ -17,13 +17,40 @@ def _norm(s: str) -> str:
     return _WS.sub(" ", s.replace("'", '"').replace("`", "")).strip()
 
 
+def _quotes(evidence: str, line: str) -> bool:
+    """True if the quoted evidence is really this added line, or a meaningful part of it.
+
+    Both directions need a guard: a bare `)` or `else:` is contained in almost any quote, so without one an
+    invented quote was "grounded" on the nearest closing bracket."""
+    if not evidence or not line or not _WORD.search(line.lower()):
+        return False
+    if evidence == line:
+        return True
+    if evidence in line:
+        return len(evidence) >= 4
+    return line in evidence and len(line) >= 0.75 * len(evidence)  # e.g. the model copied the line number too
+
+
+def _joined_statement(evidence: str, start: int, added: dict[int, str]) -> bool:
+    """Models often copy a statement that spans several lines as one. Accept that when the quote starts with a real
+    line that ends in an open bracket and names everything on the line after it (the exact text can be garbled)."""
+    quote, first = (re.sub(r"[\s,]", "", _norm(t)) for t in (evidence, added[start]))
+    words = set(_WORD.findall(added.get(start + 1, "").lower()))
+    return (
+        len(first) >= 3
+        and first[-1] in "([{"
+        and quote.startswith(first)
+        and bool(words)
+        and words <= set(_WORD.findall(evidence.lower()))
+    )
+
+
 def ground(f: Finding, fd: FileDiff, window: int = 3) -> Finding | None:
     """Return the finding snapped to the real line, or None if it can't be grounded in the diff."""
     ev_lines = [_norm(ln.lstrip("+")) for ln in f.evidence.splitlines() if _norm(ln.lstrip("+"))]
     if ev_lines:
-        first = ev_lines[0]
-        matches = [
-            n for n, text in fd.added_lines.items() if first and (first in _norm(text) or (_norm(text) and _norm(text) in first))
+        matches = [n for n, text in fd.added_lines.items() if _quotes(ev_lines[0], _norm(text))] or [
+            n for n in fd.added_lines if _joined_statement(f.evidence, n, fd.added_lines)
         ]
         if matches:
             f.line = min(matches, key=lambda n: abs(n - f.line))

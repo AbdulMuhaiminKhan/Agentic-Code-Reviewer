@@ -167,7 +167,10 @@ def run_specialist(
             if errors is not None:
                 errors.append(f"{kind} on {fd.path}: {type(e).__name__}")
             return []
-        if out is None:
+        if out is None:  # the model answered without calling the schema: a failed call, not "no findings"
+            log.warning("%s agent returned no structured answer on %s", kind, fd.path)
+            if errors is not None:
+                errors.append(f"{kind} on {fd.path}: no structured answer")
             return []
         if out.need_context and repo and round_ < MAX_TOOL_ROUNDS:
             log.info("%s agent requested context on %s: %s", kind, fd.path, out.need_context)
@@ -231,6 +234,8 @@ Do not add new issues."""
 
 
 def synthesize(findings: list[Finding], n_files: int) -> Synthesis:
+    if not findings and not n_files:
+        return Synthesis(summary="No added Python code to review in this change.", verdict="comment")
     if not findings:
         return Synthesis(
             summary=f"Reviewed {n_files} file(s); no security, error-handling or test-coverage issues found.", verdict="approve"

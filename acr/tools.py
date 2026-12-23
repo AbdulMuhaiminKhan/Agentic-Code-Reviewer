@@ -8,6 +8,18 @@ from functools import cache
 from pathlib import Path, PurePosixPath
 
 MAX_TOOL_CHARS = 6000
+# A plain, parseable diff whatever the user's git config says (diff.noprefix and diff.mnemonicPrefix change the paths,
+# color.ui=always adds escape codes, diff.external replaces the output).
+GIT_DIFF = [
+    "-c",
+    "core.quotePath=false",
+    "diff",
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+]
 STAGED = ":staged"  # pseudo-ref: the git index
 MAX_CALL_SITES = 25  # more call sites than this = a generic name (as_sql, get), not worth tracing
 
