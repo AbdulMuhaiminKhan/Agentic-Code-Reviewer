@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from acr import agents, graph
-from acr.aggregate import dedupe, ground
+from acr.aggregate import aggregate, dedupe, ground
 from acr.diff_parser import MAX_PART_CHARS, parse_diff, split_file
 from acr.scanner import leads_for
 from acr.schemas import Finding, RawFinding, SpecialistOutput, VerifyVerdict
@@ -705,3 +705,18 @@ def test_a_file_without_a_final_newline_does_not_crash_the_review():
     diff = "--- a/a.py\n+++ b/a.py\n@@ -1,2 +1,2 @@\n x = 1\n-y = 2\n\\ No newline at end of file\n+y = eval(z)\n\\ No newline at end of file\n"
     [fd] = parse_diff(diff)
     assert fd.added_lines == {2: "y = eval(z)"} and "No newline" not in fd.rendered
+
+
+def test_complaints_about_a_raise_statement_are_dropped_unless_it_leaks_data():
+    diff = _new_file_diff(
+        "a.py", ["def f(pct):", "    raise ValueError(f'bad {pct}')", "try:", "    g()", "except Exception: pass"]
+    )
+    base = dict(
+        file="a.py", category="error_handling", agents=["error_handling"], line=2, evidence="raise ValueError(f'bad {pct}')"
+    )
+    noise = _f(**base, title="Potential for silent error handling", explanation="The ValueError is not caught in the function.")
+    leak = _f(**base, title="Message exposes the user's password", explanation="Shown to the caller.")
+    swallowed = _f(**{**base, "line": 5, "evidence": "except Exception: pass"}, title="Swallowed", explanation="Hides errors.")
+    files = parse_diff(diff)
+    assert aggregate([noise], files, 0.5)[0] == [] and aggregate([noise], files, 0.5)[1]["dropped_raise_complaints"] == 1
+    assert len(aggregate([leak, swallowed], files, 0.5)[0]) == 2

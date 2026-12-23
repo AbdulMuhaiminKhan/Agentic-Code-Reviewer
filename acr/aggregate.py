@@ -61,6 +61,23 @@ def ground(f: Finding, fd: FileDiff, window: int = 3) -> Finding | None:
     return None
 
 
+# Real problems a finding on a `raise` line can still be about: a leaky message, or the except clause around it.
+_NOT_JUST_RAISING = re.compile(
+    r"leak|expos|disclos|sensitive|secret|password|token|credential|internal|bare except|swallow|broad|catches all", re.I
+)
+
+
+def _complains_about_raising(f: Finding, fd: FileDiff) -> bool:
+    """An error-handling finding on a `raise` line itself ("this exception is not caught here"). Raising on bad input
+    IS error handling, and the prompt's rule against it doesn't hold for a 7B model."""
+    line = fd.added_lines.get(f.line, "").strip()
+    return (
+        f.category == "error_handling"
+        and bool(re.match(r"raise\b", line))
+        and not _NOT_JUST_RAISING.search(f.title + " " + f.explanation)
+    )
+
+
 def _similar(a: Finding, b: Finding) -> bool:
     wa = set(_WORD.findall((a.title + " " + a.explanation).lower()))
     wb = set(_WORD.findall((b.title + " " + b.explanation).lower()))
@@ -93,10 +110,14 @@ def dedupe(findings: list[Finding], line_window: int = 2) -> list[Finding]:
 
 def aggregate(raw: list[Finding], files: list[FileDiff], min_conf: float) -> tuple[list[Finding], dict]:
     by_path = {fd.path: fd for fd in files}
-    grounded, dropped_ungrounded = [], 0
+    grounded, dropped_ungrounded, dropped_raise = [], 0, 0
     for f in raw:
         fd = by_path.get(f.file)
         g = ground(f, fd) if fd else None
+        if g and fd and _complains_about_raising(g, fd):
+            dropped_raise += 1
+            log.info("dropped complaint about a raise statement %s:%s %r", g.file, g.line, g.title)
+            continue
         if g is None:
             dropped_ungrounded += 1
             log.info("dropped ungrounded %s finding %s:%s %r evidence=%r", f.category, f.file, f.line, f.title, f.evidence)
@@ -110,6 +131,7 @@ def aggregate(raw: list[Finding], files: list[FileDiff], min_conf: float) -> tup
     stats = {
         "raw": len(raw),
         "dropped_ungrounded": dropped_ungrounded,
+        "dropped_raise_complaints": dropped_raise,
         "dropped_low_confidence": len(grounded) - len(confident),
         "merged_duplicates": len(confident) - len(final),
     }
