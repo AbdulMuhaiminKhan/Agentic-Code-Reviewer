@@ -24,8 +24,9 @@ os.chdir(ROOT)  # relative paths (data/, results/, .env) resolve the same as for
 
 from acr.config import check_model, env, model_label  # noqa: E402
 from acr.diff_parser import parse_diff  # noqa: E402
-from acr.graph import SPECIALISTS, review_events  # noqa: E402
+from acr.graph import review_events, review_parts, specialist_kinds  # noqa: E402
 from acr.render import ICON, TITLE, VERDICT  # noqa: E402
+from acr.tools import GIT_DIFF  # noqa: E402
 
 DEMO_REPO = ROOT / "data" / "demo-repo"
 SEVERITIES = ["critical", "high", "medium", "low"]
@@ -39,15 +40,14 @@ st.set_page_config(page_title="Agentic Code Reviewer", page_icon="🤖", layout=
 def git_diff(repo: str, base: str, head: str) -> tuple[str, str]:
     """(diff, error). Three-dot diff = what a PR from `head` into `base` would show."""
     res = subprocess.run(
-        ["git", "-C", repo, "diff", f"{base}...{head}"], capture_output=True, text=True, encoding="utf-8", errors="replace"
+        ["git", "-C", repo, *GIT_DIFF, f"{base}...{head}"], capture_output=True, text=True, encoding="utf-8", errors="replace"
     )
     return (res.stdout, "") if res.returncode == 0 else ("", res.stderr.strip() or "git diff failed")
 
 
 def expected_calls(diff_text: str, mode: str) -> int:
     """How many specialist calls the graph will fan out to, for the progress bar."""
-    files = [fd for fd in parse_diff(diff_text) if fd.reviewable and not fd.is_test]
-    return len(files) * {"single": 1, "scanner": 0}.get(mode, len(SPECIALISTS))
+    return len(review_parts(parse_diff(diff_text))) * len(specialist_kinds(mode))
 
 
 def findings_table(findings) -> pd.DataFrame:

@@ -20,7 +20,7 @@ diff ─► parse ─► fan-out (file × specialist) ─► aggregate ─► ve
 
 | Stage | Code | LLM? | Why it exists |
 |---|---|---|---|
-| Parse | `acr/diff_parser.py` | no | Prints each line with its real line number. Small models can't count lines. |
+| Parse | `acr/diff_parser.py` | no | Prints each line with its real line number (small models can't count lines) and splits long files at function boundaries so nothing is cut off. |
 | Scan | `acr/scanner.py` | no | Bandit + precise AST rules (open redirect, path traversal, SSRF) on the added lines. Hits become leads for the security agent. |
 | Fan-out | `acr/graph.py` | - | LangGraph `Send`: one task per (file, specialist), run in parallel. One file and one concern per call keeps a 7B model focused. |
 | Specialists | `acr/agents.py` | yes | Answer in a strict JSON schema: `analysis`, then findings with a verbatim quote, then optional context requests. |
@@ -47,6 +47,7 @@ diff ─► parse ─► fan-out (file × specialist) ─► aggregate ─► ve
 | Backtest | `eval/backtest.py` | Runs both versions, stores every finding, judge verdict and latency per case, and reports Wilson 95% intervals. `--split`, `--resume`, `--mode reverse`. |
 | Judge | `eval/judge.py` | An LLM proposes "same root cause?". Used for triage only. |
 | Human labels | `eval/audit.py`, `eval/labels/` | Every judged finding labelled by hand; scores are computed from the labels. |
+| Pipeline checks | `eval/pipeline_check.py` | No model: is every vulnerable line shown to an agent, and are made-up quotes rejected? |
 | Dev loop | `eval/tune_security.py` | Prompt work on the 94 dev cases only; the 40 test cases are never used for tuning. |
 
 ### What the measurements changed
@@ -59,6 +60,8 @@ diff ─► parse ─► fan-out (file × specialist) ─► aggregate ─► ve
 6. **A static scanner is a trade, not a free win.** On its own it never distinguished vulnerable from patched code. As leads for the AI it surfaced new real catches (SSRF, XML entity parsing, SQL from a lookup name) and fixed the demo's missed open redirect, but it also added false alarms; with the verifier on, real-CVE recall didn't move.
 7. **Exact-match checks hurt real catches:** a correct finding was thrown away because the model quoted `'next'` for `"next"`. Grounding now normalises quotes.
 8. **The pipeline is not the bottleneck:** shown the fix being removed, it catches 11/40 Django CVEs vs 1-3/40 unaided.
+
+9. **Check the deterministic parts too.** The backtest measured the model, so it couldn't see that whole-file reviews hid 11 of 79 CVEs behind a 400-line cut, or that grounding accepted 43% of made-up quotes (a line holding only `)` "matched" any quote with a bracket). `eval/pipeline_check.py` now measures both without a model.
 
 ## Limits and next steps
 

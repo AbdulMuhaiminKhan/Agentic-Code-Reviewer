@@ -10,6 +10,7 @@ Skip it once with `git commit --no-verify`.
 """
 
 import argparse
+import subprocess
 import sys
 from pathlib import Path
 
@@ -36,10 +37,21 @@ exit 0
 
 
 def _hook_path(repo: Path) -> Path:
-    git_dir = repo / ".git"
-    if not git_dir.is_dir():
-        raise SystemExit(f"{repo} is not a git repository (no .git folder)")
-    return git_dir / "hooks" / "pre-commit"
+    """Where git really looks for hooks: worktrees and submodules have no .git folder, and core.hooksPath moves them."""
+
+    def git(*args: str) -> str:
+        res = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, encoding="utf-8")
+        if res.returncode != 0:
+            raise SystemExit(f"{repo} is not a git repository")
+        return res.stdout.strip()
+
+    top, common = Path(git("rev-parse", "--show-toplevel")), repo / git("rev-parse", "--git-common-dir")
+    hooks = (repo / git("rev-parse", "--git-path", "hooks")).resolve()
+    if not (hooks.is_relative_to(top.resolve()) or hooks.is_relative_to(common.resolve())):
+        raise SystemExit(
+            f"git runs hooks for {repo} from {hooks} (core.hooksPath), which other repositories share. Not installing there."
+        )
+    return hooks / "pre-commit"
 
 
 def install(repo: Path, fail_on: str = "high", force: bool = False) -> Path:

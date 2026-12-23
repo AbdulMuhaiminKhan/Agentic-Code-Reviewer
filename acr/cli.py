@@ -16,13 +16,13 @@ from pathlib import Path
 from .config import check_model, utf8_stdout
 from .github_client import fetch_commit_diff, fetch_pr_diff, upsert_pr_comment
 from .graph import review
-from .tools import STAGED
+from .tools import GIT_DIFF, STAGED
 
 
 def local_diff(repo: str, base: str, head: str) -> str:
     """What a PR from `head` into `base` would show: changes since their merge base (git's three-dot diff)."""
     res = subprocess.run(
-        ["git", "-C", repo, "diff", f"{base}...{head}"], capture_output=True, text=True, encoding="utf-8", errors="replace"
+        ["git", "-C", repo, *GIT_DIFF, f"{base}...{head}"], capture_output=True, text=True, encoding="utf-8", errors="replace"
     )
     if res.returncode != 0:
         raise SystemExit(f"git diff {base}...{head} failed in {repo}: {res.stderr.strip()}")
@@ -31,7 +31,7 @@ def local_diff(repo: str, base: str, head: str) -> str:
 
 def staged_diff(repo: str) -> str:
     res = subprocess.run(
-        ["git", "-C", repo, "diff", "--cached"], capture_output=True, text=True, encoding="utf-8", errors="replace"
+        ["git", "-C", repo, *GIT_DIFF, "--cached"], capture_output=True, text=True, encoding="utf-8", errors="replace"
     )
     if res.returncode != 0:
         raise SystemExit(f"git diff --cached failed in {repo}: {res.stderr.strip()}")
@@ -115,11 +115,10 @@ def main() -> int:
         Path(a.out).write_text(result["markdown"], encoding="utf-8")
     if a.post:
         print("\nPosted:", upsert_pr_comment(a.repo, a.pr, result["markdown"]), file=sys.stderr)
-    if result["stats"].get("failed_calls"):
-        return 1
+    # Checked before failed_calls: one crashed agent call must not let a serious finding through the pre-commit hook.
     if a.fail_on and any(SEVERITY_ORDER.index(f.severity) >= SEVERITY_ORDER.index(a.fail_on) for f in result["findings"]):
         return 3
-    return 0
+    return 1 if result["stats"].get("failed_calls") else 0
 
 
 if __name__ == "__main__":
