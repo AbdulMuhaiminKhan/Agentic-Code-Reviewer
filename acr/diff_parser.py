@@ -114,7 +114,7 @@ def parse_diff(diff_text: str) -> list[FileDiff]:
                 elif line.is_removed:
                     fd.removed_count += 1
                     out.append(f"      - {_clip(text)}")
-                else:
+                elif line.target_line_no is not None:  # None: the "\\ No newline at end of file" marker
                     out.append(f"{line.target_line_no:>5}   {_clip(text)}")
         fd.rendered = "\n".join(out)
         files.append(fd)
