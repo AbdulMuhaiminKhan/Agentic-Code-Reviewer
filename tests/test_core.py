@@ -699,3 +699,9 @@ def test_scanner_ignores_text_joins_and_dict_lookups():
     ]
     [fd] = parse_diff(_new_file_diff("m.py", src))
     assert [(lead.line, lead.rule) for lead in leads_for(fd, None)] == [(4, "acr ssrf"), (5, "acr path")]
+
+
+def test_a_file_without_a_final_newline_does_not_crash_the_review():
+    diff = "--- a/a.py\n+++ b/a.py\n@@ -1,2 +1,2 @@\n x = 1\n-y = 2\n\\ No newline at end of file\n+y = eval(z)\n\\ No newline at end of file\n"
+    [fd] = parse_diff(diff)
+    assert fd.added_lines == {2: "y = eval(z)"} and "No newline" not in fd.rendered
