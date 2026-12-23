@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agentic Code Reviewer: can you spot the bug first?</title>
+<meta name="description" content="Review four small pull requests, then compare with what a free AI model on a laptop found.">
+<meta property="og:title" content="Agentic Code Reviewer">
+<meta property="og:description" content="Can you spot the bug before a small AI model does?">
+<meta property="og:image" content="https://abdulmuhaiminkhan.github.io/Agentic-Code-Reviewer/preview.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0a4653">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="band">
+  <div class="wrap">
+    <div class="top"><a class="name" href="./">Agentic Code Reviewer</a><a href="https://github.com/AbdulMuhaiminKhan/Agentic-Code-Reviewer">Code on GitHub</a></div>
+    <h1>Can you spot the bug first?</h1>
+    <p class="lead">Click the lines you would stop. Then see what a small AI model on my laptop said about the same code.</p>
+  </div>
+</header>
+
+<main>
+  <div class="wrap">
+    <div class="tabs" id="tabs" role="group" aria-label="Choose a pull request"></div>
+    <div class="desk">
+      <div id="diff"></div>
+      <aside id="side" aria-live="polite"></aside>
+    </div>
+  </div>
+
+  <section class="wrap how" aria-labelledby="how-h">
+    <h2 id="how-h">Three reviewers and a sceptic</h2>
+    <div class="prose">
+      <p>Three prompts each read the changed files with one job: security, error handling, or missing tests. A normal rule-based scanner runs first and hands its hits to the security one.</p>
+      <p>Ordinary code then throws out every finding that doesn’t quote a real changed line. Another prompt argues against what is left, and the rest becomes one comment on the pull request.</p>
+      <p>All of it runs on one laptop with a free model, so the code never leaves the machine.</p>
+    </div>
+  </section>
+
+  <section class="real" aria-labelledby="real-h">
+    <div class="wrap">
+      <h2 id="real-h">Real bugs are much harder</h2>
+      <p class="lead">I also gave it code from 79 published security holes, without telling it. These are the results I would show before anyone relies on it.</p>
+      <table>
+        <thead><tr><th scope="col">Where the holes came from</th><th scope="col">Caught</th><th scope="col">Also flagged after the fix</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Two web apps, pyload and Flask-AppBuilder</th><td>4 of 39</td><td>4 of 39</td></tr>
+          <tr><th scope="row">The Django framework</th><td>1 of 40</td><td>3 of 40</td></tr>
+        </tbody>
+      </table>
+      <div class="prose">
+        <p>The last column matters: flagging code that is already fixed means it was partly guessing. A model this size is a helpful second look at simple mistakes, and no replacement for a security review.</p>
+        <p>I measured this in October. In December I fixed three faults in the tool, including one that hid parts of long files from the model. I haven’t repeated the test since.</p>
+        <p><a href="https://github.com/AbdulMuhaiminKhan/Agentic-Code-Reviewer#backtesting-results">Read how I tested it</a></p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="wrap">
+  <p>Made by <a href="https://abdulmuhaiminkhan.github.io/portfolio/">Abdul Muhaimin Khan</a> in Berlin. The shop code above is <a href="https://github.com/AbdulMuhaiminKhan/acr-demo-shop">broken on purpose</a>, so please don’t use it.</p>
+</footer>
+<script type="module" src="page.js"></script>
+</body>
+</html>
