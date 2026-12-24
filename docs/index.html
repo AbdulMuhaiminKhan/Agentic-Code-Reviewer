@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Agentic Code Reviewer: can you spot the bug first?</title>
-<meta name="description" content="Review four small pull requests, then compare with what a free AI model on a laptop found.">
-<meta property="og:title" content="Agentic Code Reviewer">
-<meta property="og:description" content="Can you spot the bug before a small AI model does?">
+<title>Agentic Code Reviewer: find the risky lines</title>
+<meta name="description" content="Scan your own Python code for risky lines in the browser, or try to beat an AI reviewer at four pull requests.">
+<meta property="og:title" content="Find the risky lines">
+<meta property="og:description" content="Scan your own Python code in the browser, or try to beat an AI reviewer at four pull requests.">
 <meta property="og:image" content="https://abdulmuhaiminkhan.github.io/Agentic-Code-Reviewer/preview.png">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#0a4653">
@@ -17,14 +17,14 @@
 <header class="band">
   <div class="wrap">
     <div class="top"><a class="name" href="./">Agentic Code Reviewer</a><a href="https://github.com/AbdulMuhaiminKhan/Agentic-Code-Reviewer">Code on GitHub</a></div>
-    <h1>Can you spot the bug first?</h1>
-    <p class="lead">Click the lines you would stop. Then see what a small AI model on my laptop said about the same code.</p>
+    <h1>Find the risky lines</h1>
+    <p class="lead">Scan your own Python code right here. Or read four pull requests, and see if you spot the bugs before my AI reviewer does.</p>
   </div>
 </header>
 
 <main>
   <div class="wrap">
-    <div class="tabs" id="tabs" role="group" aria-label="Choose a pull request"></div>
+    <div class="tabs" id="tabs" role="group" aria-label="Choose what to review"></div>
     <div class="desk">
       <div id="diff"></div>
       <aside id="side" aria-live="polite"></aside>
@@ -34,7 +34,7 @@
   <section class="wrap how" aria-labelledby="how-h">
     <h2 id="how-h">Three reviewers and a sceptic</h2>
     <div class="prose">
-      <p>Three prompts each read the changed files with one job: security, error handling, or missing tests. A normal rule-based scanner runs first and hands its hits to the security one.</p>
+      <p>Three prompts each read the changed files with one job: security, error handling, or missing tests. A normal rule-based scanner, the one you can try above, runs first and hands its hits to the security one.</p>
       <p>Ordinary code then throws out every finding that doesn’t quote a real changed line. Another prompt argues against what is left, and the rest becomes one comment on the pull request.</p>
       <p>All of it runs on one laptop with a free model, so the code never leaves the machine.</p>
     </div>
