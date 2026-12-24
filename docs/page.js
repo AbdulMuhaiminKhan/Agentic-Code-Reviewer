@@ -1,14 +1,10 @@
 import pulls from './data.js';
+import { drawOwn } from './own.js';
+import { el, codeRow } from './parts.js';
 
 const $ = (id) => document.getElementById(id);
-const el = (tag, className, ...children) => {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  node.append(...children);
-  return node;
-};
 const state = pulls.map(() => ({ picked: new Set(), open: false }));
-let current = 0;
+let current = -1; // -1 is the visitor's own code
 
 const spotted = (plant, lines) => plant.lines.some((line) => lines.has(line));
 const inReview = (plant, review) => {
@@ -24,8 +20,7 @@ function drawDiff(pull, { picked, open }) {
     for (const [kind, number, text] of file.lines) {
       const where = `${file.path}:${number}`;
       const canPick = kind === '+' && text.trim() && !open;
-      const row = el(canPick ? 'button' : 'div', `code ${{ '+': 'plus', '-': 'minus' }[kind] ?? ''}`,
-        el('span', '', String(number ?? '')), el('span', '', kind.trim()), el('code', '', text || ' '));
+      const row = codeRow(canPick ? 'button' : 'div', [kind, number, text]);
       if (canPick) {
         row.type = 'button';
         row.setAttribute('aria-pressed', String(marks.has(where)));
@@ -81,22 +76,29 @@ function drawSide(pull, { picked, open }) {
     current = (current + 1) % pulls.length;
     draw();
     $('tabs').scrollIntoView({ block: 'start' });
-    $('tabs').children[current].focus({ preventScroll: true });
+    $('tabs').children[current + 1].focus({ preventScroll: true });
   });
   side.replaceChildren(...parts, el('p', '', link), next);
 }
 
 function draw() {
-  [...$('tabs').children].forEach((b, i) => b.setAttribute('aria-pressed', String(i === current)));
+  [...$('tabs').children].forEach((b, i) => b.setAttribute('aria-pressed', String(i - 1 === current)));
+  $('diff').parentElement.classList.toggle('own', current < 0);
+  if (current < 0) {
+    drawOwn($('diff'), $('side'), draw);
+    return;
+  }
   drawDiff(pulls[current], state[current]);
   drawSide(pulls[current], state[current]);
 }
 
-pulls.forEach((pull, i) => {
-  const button = el('button', '', { 1: 'Order search', 2: 'Invoice download', 3: 'Thumbnails', 4: 'Discounts' }[pull.number]);
+function tab(name, title, index) {
+  const button = el('button', '', name);
   button.type = 'button';
-  button.title = pull.title;
-  button.addEventListener('click', () => { current = i; draw(); });
+  button.title = title;
+  button.addEventListener('click', () => { current = index; draw(); });
   $('tabs').append(button);
-});
+}
+tab('Your own code', 'Scan Python code you paste here', -1);
+pulls.forEach((pull, i) => tab({ 1: 'Order search', 2: 'Invoice download', 3: 'Thumbnails', 4: 'Discounts' }[pull.number], pull.title, i));
 draw();

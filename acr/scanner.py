@@ -6,6 +6,8 @@ first and only on the lines a change adds, and its hits are handed to the securi
 confirm or dismiss. Nothing here calls a model, and a scanner failure never breaks a review.
 """
 
+from __future__ import annotations
+
 import ast
 import json
 import logging
@@ -15,11 +17,13 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from .diff_parser import NUMBERED_ROW, FileDiff
-from .schemas import Severity
 from .tools import RepoContext
+
+if TYPE_CHECKING:  # keeps pydantic out of the scanner, which also runs in the browser (docs/scan.py)
+    from .schemas import Severity
 
 log = logging.getLogger("acr")
 
@@ -122,7 +126,7 @@ def run_bandit(source: str) -> list[Lead]:
             return []
     return [
         Lead(r["line_number"], f"bandit {r['test_id']}", f"CWE-{r.get('issue_cwe', {}).get('id', '?')}", r["issue_text"],
-             cast(Severity, r["issue_severity"].lower()))
+             cast("Severity", r["issue_severity"].lower()))
         for r in results
         if r["test_id"] not in IGNORED_BANDIT
     ]  # fmt: skip

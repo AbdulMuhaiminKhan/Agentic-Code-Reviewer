@@ -2,7 +2,7 @@
 
 A multi-agent reviewer for pull requests that checks **security**, **error handling** and **test coverage**. It runs entirely on a local model (Ollama, `qwen2.5-coder:7b`) and is evaluated by **backtesting against real, historical CVEs** from GitHub Security Advisories, with a frozen test set, a patched-code control, confidence intervals and human labels.
 
-**[Try the demo page](https://abdulmuhaiminkhan.github.io/Agentic-Code-Reviewer/)**: review four small pull requests yourself, then compare with what the model found. `python examples/build_site.py` rebuilds its data from GitHub.
+**[Try the demo page](https://abdulmuhaiminkhan.github.io/Agentic-Code-Reviewer/)**: scan your own Python code with the rule-based scanner, which runs in the browser, or review four small pull requests and compare with what the model found. `python examples/build_site.py` rebuilds its data from GitHub, and `python examples/build_scanner.py` repacks the scanner after a change to `acr/scanner.py`.
 
 **Cost: $0.** No hosted LLM API, no paid service, no cloud resources. The only network calls go to GitHub's REST API (reading diffs and advisories, and optionally posting a PR comment).
 
